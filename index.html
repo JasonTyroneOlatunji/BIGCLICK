@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>All-in-One Logger &#8594; Discord</title>
+<style>
+  body{font-family:system-ui,Arial;background:#0b0f14;color:#e6eef8;padding:20px}
+  h1{color:#5aa9ff}
+  pre{background:#121923;padding:12px;border-radius:10px;max-height:300px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>Logger &#8594; Discord (Demo)</h1>
+<p>This page collects basic diagnostics and sends them to a Discord webhook.</p>
+<pre id="status">Starting�</pre>
+
+<script>
+/* =============== CONFIG =============== */
+const DISCORD_WEBHOOK = "https://discord.com/api/webhooks/1413856536018554942/0DjK8MOAvtdL0YR3d1QTUjUsFwwxHEcbTiYAbbZPG-eGzfnP_eNXjsb3VwRZDX6MfMs4"; // replace with your webhook
+const BATCH_SIZE = 5;
+const FLUSH_INTERVAL_MS = 10000;
+
+/* =============== STATE =============== */
+const sessionId = crypto.getRandomValues(new Uint32Array(2)).join("-");
+const batch = [];
+const statusEl = document.getElementById("status");
+
+/* =============== HELPERS =============== */
+const nowISO = () => new Date().toISOString();
+function addStatus(msg) {
+  statusEl.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + statusEl.textContent;
+}
+function enqueue(ev) {
+  batch.push(ev);
+  if (batch.length >= BATCH_SIZE) flush();
+}
+async function flush() {
+  if (!batch.length) return;
+  const payload = {
+    session: sessionId,
+    ts: nowISO(),
+    events: batch.splice(0, batch.length)
+  };
+  const json = JSON.stringify(payload, null, 2);
+
+  // Split into chunks under 1900 chars
+  const chunks = json.match(/[\s\S]{1,1900}/g);
+  for (let c of chunks) {
+    await fetch(DISCORD_WEBHOOK, {
+      method:"POST",
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ content: "```json\n" + c + "\n```" })
+    }).catch(e=>console.error(e));
+  }
+  addStatus(`Flushed ${payload.events.length} events &#8594; Discord`);
+}
+setInterval(flush, FLUSH_INTERVAL_MS);
+window.addEventListener("beforeunload", flush);
+
+/* =============== SNAPSHOT (first run) =============== */
+(async function snapshot() {
+  const base = {
+    type:"snapshot", ts: nowISO(),
+    ua: navigator.userAgent,
+    lang: navigator.language,
+    platform: navigator.platform,
+    viewport: {w:innerWidth,h:innerHeight},
+    screen: {w:screen.width,h:screen.height},
+  };
+  enqueue(base);
+
+  try {
+    const ipRes = await fetch("https://api.ipify.org?format=json");
+    const ipData = await ipRes.json();
+    const geoRes = await fetch(`https://ipapi.co/${ipData.ip}/json/`);
+    const geo = await geoRes.json();
+    enqueue({type:"ipgeo", ts: nowISO(), ip: ipData.ip, city: geo.city, country: geo.country_name});
+    addStatus(`Got IP ${ipData.ip} (${geo.city}, ${geo.country_name})`);
+  } catch {
+    addStatus("IP lookup failed");
+  }
+
+  try {
+    const nav = performance.getEntriesByType("navigation")[0];
+    if (nav) {
+      enqueue({type:"perf", ts: nowISO(), dns: nav.domainLookupEnd-nav.domainLookupStart, ttfb: nav.responseStart-nav.requestStart});
+    }
+  } catch {}
+})();
+
+/* =============== RUNTIME EVENTS =============== */
+document.addEventListener("click", e => {
+  const t = e.target.tagName+"#"+(e.target.id||"");
+  enqueue({type:"click", ts: nowISO(), target: t});
+});
+
+window.addEventListener("error", e=>{
+  enqueue({type:"error", ts: nowISO(), msg: e.message, src: e.filename+":"+e.lineno});
+});
+</script>
+</body>
+</html>
